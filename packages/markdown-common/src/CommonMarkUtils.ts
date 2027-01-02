@@ -155,14 +155,55 @@ export function mkTableHeading(col: number): string {
 }
 
 /**
- * Adding escapes for text nodes
+ * Whether the next node starts a line of a paragraph or heading
  */
-export function escapeText(input: string): string {
-    return input.replace(/[*`&>]/g, '\\$&')
+export function atLineStart(parameters: any): boolean {
+    const blocks: string[] = parameters.stack.blocks;
+    const parent = blocks[blocks.length - 1];
+    if (parent !== 'Paragraph' && parent !== 'Heading') {
+        return false;
+    }
+    const result: string = parameters.result;
+    const line = result.slice(result.lastIndexOf('\n') + 1);
+    return /^[> ]*$/.test(line);
+}
+
+/**
+ * Adding escapes for text nodes
+ *
+ * With plainText, only the escapes plain text output has always had are added.
+ */
+export function escapeText(input: string, options: { lineStart?: boolean; plainText?: boolean } = {}): string {
+    const special = options.plainText ? /[*`&>]/g : /[\\*`&>[\]]|<(?=[A-Za-z/!?])/g;
+    let output = input.replace(special, '\\$&')
         .replace(/^(#+) /g, '\\$1 ')
         .replace(/^(\d+)\. /g, '$1\\. ')
-        .replace(/^- /g, '\\- ')
-        .replace(/^_/g, '\\_');
+        .replace(/^- /g, '\\- ');
+    if (options.lineStart && !options.plainText) {
+        // a line made only of - or = could be read as a setext underline
+        output = output.replace(/^([=-])(\1*[ \t]*)$/, '\\$1$2');
+    }
+    return output.replace(/^_/g, '\\_');
+}
+
+/**
+ * Wraps text in a code span. Backslash escapes don't work inside a code span,
+ * so the delimiter is one backtick longer than the longest run of backticks in
+ * the text. A space pads text that starts or ends with a backtick, and text
+ * that starts and ends with a space, since a parser strips one such space.
+ */
+export function mkCodeSpan(input: string): string {
+    const longestRun = Math.max(0, ...(input.match(/`+/g) || []).map((run) => run.length));
+    const fence = '`'.repeat(longestRun + 1);
+    const pad = /^`|`$/.test(input) || /^ [^]*[^ ][^]* $/.test(input) ? ' ' : '';
+    return `${fence}${pad}${input}${pad}${fence}`;
+}
+
+/**
+ * Adding escapes for link and image titles
+ */
+export function escapeTitle(input: string): string {
+    return input.replace(/[\\"]/g, '\\$&');
 }
 
 /**

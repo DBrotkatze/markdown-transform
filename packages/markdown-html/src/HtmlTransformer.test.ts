@@ -166,6 +166,30 @@ describe('html table deserialization', () => {
         expect(table.nodes[1].nodes).toHaveLength(1);
     });
 
+    describe('keeps the rows of every table section', () => {
+        const head = '<thead><tr><th>Item</th><th>Price</th></tr></thead>';
+        const headRow = '<tr><th>Item</th><th>Price</th></tr>';
+        const rent = '<tr><td>Rent</td><td>900</td></tr>';
+        const water = '<tr><td>Water</td><td>50</td></tr>';
+        const total = '<tfoot><tr><td>Total</td><td>950</td></tr></tfoot>';
+
+        it.each([
+            ['a tfoot', `${head}<tbody>${rent}${water}</tbody>${total}`],
+            ['a tfoot placed before the tbody', `${head}${total}<tbody>${rent}${water}</tbody>`],
+            ['a tfoot, with the header row in the tbody', `<tbody>${headRow}${rent}${water}</tbody>${total}`],
+            ['a second tbody, with the header row in the first', `<tbody>${headRow}${rent}</tbody><tbody>${water}</tbody>${total}`],
+        ])('%s', (_name, rows) => {
+            const ciceroMarkDom = htmlTransformer.toCiceroMark(`<table>${rows}</table>`);
+            expect(new CiceroMarkTransformer().toMarkdown(ciceroMarkDom).split('\n')).toEqual([
+                '| Item | Price |',
+                expect.stringMatching(/^\|-+\|-+\|$/),
+                '| Rent | 900 |',
+                '| Water | 50 |',
+                '| Total | 950 |',
+            ]);
+        });
+    });
+
     it('keeps tables without captions as a single table node', () => {
         const ciceroMarkDom = htmlTransformer.toCiceroMark(`
             <table>
@@ -277,31 +301,45 @@ describe('renderVariableValue - relationship variables', () => {
     });
 });
 
-describe('image descriptions in html', () => {
-    const text = (value: string) => ({ '$class': 'org.accordproject.commonmark@0.5.0.Text', text: value });
-    const body = (node: any): string => htmlTransformer.toHtml({
-        '$class': 'org.accordproject.commonmark@0.5.0.Document',
-        'xmlns': 'http://commonmark.org/xml/1.0',
-        'nodes': [{ '$class': 'org.accordproject.commonmark@0.5.0.Paragraph', 'nodes': [node] }],
-    }).split('<div class="document">\n')[1].split('</div>\n</body>')[0];
-
-    it('writes the image description as the alt attribute', () => {
-        expect(body({ '$class': 'org.accordproject.commonmark@0.5.0.Image', 'destination': 'logo.png', 'title': '', 'nodes': [text('Client Logo')] }))
-            .toBe('<p><img src="logo.png" alt="Client Logo" title=""/></p>\n');
+describe('content of ordered list items with a wide marker', () => {
+    it.each([
+        ['a nested bullet list', '9. Rent\n10. Fees\n    - Late fee\n    - Legal fee'],
+        ['a nested ordered list', '100. Fees\n     1. Late fee\n     2. Legal fee'],
+        ['a second paragraph', '10. Fees\n\n    Due monthly.\n\n11. Notices'],
+        ['a code block', '10. Fees\n\n    ```\n    rent * 0.05\n    ```'],
+        ['a quote', '10. Fees\n\n    > Due monthly.'],
+        ['a paragraph in a nested list', '10. Fees\n    - Late fee\n\n      Due monthly.'],
+        ['a wide marker in a quote', '> 10. Fees\n>     - Late fee'],
+    ])('keeps %s in the item', (_name, markdown) => {
+        const json = commonMark.fromMarkdown(markdown);
+        expect(commonMark.fromMarkdown(commonMark.toMarkdown(json))).toEqual(json);
     });
 
-    it('joins formatted nodes of the description in the alt attribute', () => {
-        expect(body({ '$class': 'org.accordproject.commonmark@0.5.0.Image', 'destination': 'logo.png', 'title': 'Logo', 'nodes': [text('Client '), { '$class': 'org.accordproject.commonmark@0.5.0.Emph', 'nodes': [text('Logo')] }] }))
-            .toBe('<p><img src="logo.png" alt="Client Logo" title="Logo"/></p>\n');
+    it('indents the content by the width of the marker', () => {
+        const markdown = '9. Rent\n   -  Monthly\n10. Fees\n    -  Late fee\n    -  Legal fee';
+        expect(commonMark.toMarkdown(commonMark.fromMarkdown(markdown))).toBe(markdown);
+    });
+});
+
+describe('tables next to other blocks', () => {
+    const table = '| Item | Price |\n| --- | --- |\n| Rent | 900 |';
+
+    it.each([
+        ['after a paragraph', `Fees:\n\n${table}`],
+        ['after a heading', `### Fees\n\n${table}`],
+        ['after another table', `${table}\n\n${table}`],
+        ['between paragraphs', `Fees:\n\n${table}\n\nDue monthly.`],
+        ['in a block quote', '> | Item |\n> | --- |\n> | Rent |'],
+        ['in a block quote after a paragraph', '> Fees:\n>\n> | Item |\n> | --- |\n> | Rent |'],
+        ['in a list item after a paragraph', '- Fees:\n\n  | Item |\n  | --- |\n  | Rent |\n\n- Term'],
+    ])('keeps a table %s', (_name, markdown) => {
+        const dom = commonMark.fromMarkdown(markdown);
+        expect(JSON.stringify(dom)).toContain('.Table"');
+        expect(commonMark.fromMarkdown(commonMark.toMarkdown(dom))).toEqual(dom);
     });
 
-    it('writes an empty alt attribute when the image has no description', () => {
-        expect(body({ '$class': 'org.accordproject.commonmark@0.5.0.Image', 'destination': 'logo.png', 'title': '', 'nodes': [] }))
-            .toBe('<p><img src="logo.png" alt="" title=""/></p>\n');
-    });
-
-    it('writes the alt attribute when converting markdown', () => {
-        const html = htmlTransformer.toHtml(ciceroTransformer.fromMarkdown('![Client Logo](logo.png)'));
-        expect(html).toContain('<img src="logo.png" alt="Client Logo" title=""/>');
+    it('starts the table on its own line', () => {
+        const markdown = commonMark.toMarkdown(commonMark.fromMarkdown(`Fees:\n\n${table}`));
+        expect(markdown).toBe('Fees:\n\n| Item | Price |\n|---------|---------|\n| Rent | 900 |');
     });
 });

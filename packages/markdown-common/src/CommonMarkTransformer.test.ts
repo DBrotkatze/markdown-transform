@@ -15,6 +15,7 @@
 import * as fs from 'fs';
 import { diff } from 'jest-diff';
 import { CommonMarkTransformer } from './CommonMarkTransformer';
+import * as CommonMarkModel from './externalModels/CommonMarkModel';
 
 let commonMark: CommonMarkTransformer;
 
@@ -83,14 +84,94 @@ describe('markdown', () => {
     });
 });
 
+describe('inline escaping', () => {
+    it.each([
+        ['a code span containing a backtick', 'Use ``a`b`` here.'],
+        ['a code span containing a double backtick', 'Use ```a``b``` here.'],
+        ['a code span that starts and ends with a backtick', 'Use `` `a` `` here.'],
+        ['a code span that starts and ends with a space', 'Use `  a  ` here.'],
+        ['a link title containing a quote', '[a](http://x.com "say \\"hi\\"")'],
+        ['a link title ending with a backslash', '[a](http://x.com "C:\\\\")'],
+        ['an image title containing a quote', '![a](a.png "say \\"hi\\"")'],
+    ])('roundtrips %s', (_, markdownText) => {
+        expect(markdownText).toMarkdownRoundtrip();
+    });
+
+    it('keeps code span text intact', () => {
+        const json = commonMark.fromMarkdown('``a`b`` and `` `a` ``');
+        expect(commonMark.toMarkdown(json)).toBe('``a`b`` and `` `a` ``');
+    });
+
+    it('escapes quotes and backslashes in link titles', () => {
+        const json = commonMark.fromMarkdown('[a](http://x.com "say \\"hi\\" C:\\\\")');
+        expect(commonMark.toMarkdown(json)).toBe('[a](http://x.com "say \\"hi\\" C:\\\\")');
+    });
+});
+
 describe('to plain text', () => {
     getMarkdownFiles().forEach(([file, markdownText]) => {
         it(file, () => {
             const json = commonMark.fromMarkdown(markdownText);
             const unformat = commonMark.removeFormatting(json);
-            const md = commonMark.toMarkdown(unformat);
+            const md = commonMark.toMarkdown(unformat, { plainText: true });
             expect(md).toMatchSnapshot();
         });
+    });
+});
+
+describe('escaping text', () => {
+    const TEXT = `${CommonMarkModel.NAMESPACE}.Text`;
+    const toMarkdown = (markdownText: string) => commonMark.toMarkdown(commonMark.fromMarkdown(markdownText));
+    // the Text nodes of the first block, after a roundtrip
+    const textsAfterRoundtrip = (markdownText: string) => commonMark.fromMarkdown(toMarkdown(markdownText))
+        .nodes[0].nodes.filter((node: any) => node.$class === TEXT).map((node: any) => node.text);
+
+    it.each([
+        ['brackets', '\\[not a link\\](/foo)', '[not a link](/foo)'],
+        ['a tag opener at the start of a line', '\\<div class="note"> stays text', '<div class="note"> stays text'],
+        ['a backslash before emphasis', '\\\\*emphasis*', '\\'],
+        ['a setext underline', 'Foo\n\\---', '---'],
+        ['a single equals sign', 'Foo\n\\=', '='],
+        ['a dash after a hard line break', 'Foo\\\n\\-', '-'],
+    ])('keeps %s as text', (_name, markdownText, text) => {
+        expect(markdownText).toMarkdownRoundtrip();
+        expect(textsAfterRoundtrip(markdownText)).toContain(text);
+    });
+
+    it('keeps a setext underline as text in a block quote and a heading', () => {
+        expect('> Foo\n> \\---').toMarkdownRoundtrip();
+        expect(toMarkdown('> Foo\n> \\---')).toBe('> Foo\n> \\---');
+        expect('# \\---').toMarkdownRoundtrip();
+    });
+
+    it('leaves a dash alone when it does not start a line', () => {
+        expect(toMarkdown('**A**-**B** and *x*=*y*')).toBe('**A**-**B** and *x*=*y*');
+        const json = {
+            $class: `${CommonMarkModel.NAMESPACE}.Document`,
+            xmlns: 'http://commonmark.org/xml/1.0',
+            nodes: [{
+                $class: `${CommonMarkModel.NAMESPACE}.Paragraph`,
+                nodes: [{ $class: TEXT, text: '2026' }, { $class: TEXT, text: '-' }, { $class: TEXT, text: '2027' }],
+            }],
+        };
+        expect(commonMark.toMarkdown(json)).toBe('2026-2027');
+    });
+
+    it('adds no new escapes to plain text', () => {
+        const toPlainText = (markdownText: string) =>
+            commonMark.toMarkdown(commonMark.removeFormatting(commonMark.fromMarkdown(markdownText)), { plainText: true });
+        expect(toPlainText('Signed by \\[Party A\\] in C:\\\\docs')).toBe('Signed by [Party A] in C:\\docs');
+        expect(toPlainText('Foo\n\\---\n\n**A**-**B**')).toBe('Foo\n---\n\nA-B');
+    });
+
+    it('leaves < alone when it cannot start a tag', () => {
+        expect(toMarkdown('a < b and [1, 2]')).toBe('a < b and \\[1, 2\\]');
+    });
+
+    it('reads escaped brackets in image alt text', () => {
+        const json = commonMark.fromMarkdown('![a \\[b\\]](x)');
+        expect(json.nodes[0].nodes[0].nodes).toEqual([{ $class: TEXT, text: 'a [b]' }]);
+        expect('![a \\[b\\]](x)').toMarkdownRoundtrip();
     });
 });
 
@@ -115,5 +196,28 @@ describe('acceptance', () => {
         expect(json).toMatchSnapshot();
         const newMarkdown = commonMark.toMarkdown(json);
         expect(newMarkdown).toMatchSnapshot();
+    });
+});
+
+describe('tables next to other blocks', () => {
+    const table = '| Item | Price |\n| --- | --- |\n| Rent | 900 |';
+
+    it.each([
+        ['after a paragraph', `Fees:\n\n${table}`],
+        ['after a heading', `### Fees\n\n${table}`],
+        ['after another table', `${table}\n\n${table}`],
+        ['between paragraphs', `Fees:\n\n${table}\n\nDue monthly.`],
+        ['in a block quote', '> | Item |\n> | --- |\n> | Rent |'],
+        ['in a block quote after a paragraph', '> Fees:\n>\n> | Item |\n> | --- |\n> | Rent |'],
+        ['in a list item after a paragraph', '- Fees:\n\n  | Item |\n  | --- |\n  | Rent |\n\n- Term'],
+    ])('keeps a table %s', (_name, markdown) => {
+        const dom = commonMark.fromMarkdown(markdown);
+        expect(JSON.stringify(dom)).toContain('.Table"');
+        expect(commonMark.fromMarkdown(commonMark.toMarkdown(dom))).toEqual(dom);
+    });
+
+    it('starts the table on its own line', () => {
+        const markdown = commonMark.toMarkdown(commonMark.fromMarkdown(`Fees:\n\n${table}`));
+        expect(markdown).toBe('Fees:\n\n| Item | Price |\n|---------|---------|\n| Rent | 900 |');
     });
 });
